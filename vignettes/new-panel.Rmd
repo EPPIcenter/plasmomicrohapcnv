@@ -1,0 +1,201 @@
+---
+title: "Applying this to a new locus or panel"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Applying this to a new locus or panel}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>")
+```
+
+```{r setup}
+library(MicrohaplotypeCNV)
+```
+
+A checklist for pointing this at something new, in the order that saves the most
+wasted effort. It works on panels of very different designs — molecular inversion
+probe panels with UMI counts and amplicon panels with read counts, from around
+fifty targets to several hundred — but what it can do at your locus is set by
+your panel, and you can find that out before doing any real work.
+
+## 0. Is your locus callable at all?
+
+Ask this first. Everything downstream is wasted if the answer is no.
+
+```{r, eval = FALSE}
+cnv$profile_probes("my_gene")
+```
+
+`dup_sep` is the answer: null SDs between one copy and two, per probe. Roughly:
+
+| `dup_sep` | what it means |
+|---|---|
+| ≥ 6 | comfortable. A strict threshold costs almost no sensitivity. |
+| 4–6 | callable; the threshold sits at the one-/two-copy midpoint. |
+| 3–4 | not callable alone. Still useful inside a conjunction. |
+| < 3 | no. Report the locus as unassessable rather than calling it. |
+
+A locus below the bar is a fact about the assay, not a failure of analysis. Say
+so plainly; a low-power locus reported as if it were callable produces confident
+noise, and the fix is a panel change, not a threshold change.
+
+## 1. Panel annotation
+
+Give the package coordinates. `cnv_panel()` standardises whatever columns you
+have; `read_panel_bed()` reads an insert BED directly.
+
+```{r, eval = FALSE}
+panel <- cnv_panel(my_targets,
+                   target_col = "probe", gene_col = "gene",
+                   chrom_col = "seqnames", start_col = "from", end_col = "to")
+```
+
+Coordinates are not decoration. They tell you how far apart your called targets
+are, which is what makes agreement between them meaningful:
+
+```{r, eval = FALSE}
+locus_span(panel, c("my_gene", "neighbour"))
+```
+
+Two probes 200 bp apart agreeing is nearly one observation. Two probes 30 kb
+apart agreeing is two.
+
+## 2. Target QC, in two tiers
+
+```{r, eval = FALSE}
+panel <- cnv_panel(my_targets,
+                   hard_qc = c("t042"),                 # never use, anywhere
+                   soft_qc = tandem_repeat_targets,     # not as a reference
+                   qc_reason = reasons)
+```
+
+**Hard QC** is for targets that are wrong: mismapping, a known artefact, a probe
+that failed. They are dropped everywhere.
+
+**Soft QC** is for targets that are poor *references* but perfectly good
+*measurements* — tandem repeats being the standard case, since their copy number
+varies for reasons unrelated to the event you care about. They are excluded from
+normalisation and from batch clustering, and remain callable.
+
+Collapsing these two tiers into one is a costly mistake. On one development
+panel, excluding tandem-containing probes from calling as well left 4 of 23
+probes at a densely tiled gene, all within a single kilobase — enough to measure
+one position, not enough to test whether a duplication spans the gene.
+
+## 3. The exclusion set
+
+`exclude_loci` must name:
+
+1. the locus under test;
+2. **every other locus in the same amplified segment** — if you don't know the
+   segment's extent, look at which neighbouring targets rise together in your
+   suspects;
+3. every other copy-number-variable locus in your population, **including
+   deletions**.
+
+Getting (2) wrong is subtle and expensive. In development, seven of nine probes
+at a neighbouring gene sat inside the duplication and were normalising it away;
+the gene looked unremarkable until it was excluded, and then it turned out to be
+the second-best locus on the panel.
+
+`call()` warns when probes at the locus are still in the normalisation set. Do
+not ignore it.
+
+Name loci by gene id, target name or region, in any mix (see `?resolve_locus`).
+A probe with no gene annotation -- an intergenic flank placed around a deletion
+is the usual case -- takes its target name as its gene id, so it can be named
+directly; a region reaches a whole run of them at once, and `set_gene_ids()`
+groups them under one locus from a table:
+
+```r
+exclude_loci = list("my_gene", "neighbour",
+                    "chr2:1500000-1640000")    # an unannotated deletion arm
+```
+
+Excluded targets also get the relaxed target-QC threshold
+(`goi_min_sample_frac`), which matters for a probe that is genuinely absent in
+part of the cohort. An entry that matches nothing is warned about rather than
+ignored.
+
+## 4. Batch
+
+Supply real batch labels if you have them. If you don't, they are inferred, and
+you should check the inference rather than trust it:
+
+```{r, eval = FALSE}
+b <- cnv$get_batches()
+b$inferred
+adj_rand(b$batch, my_recorded_runs)     # if you have anything to compare to
+check_inferred_batches(b$batch, calls)  # the check that matters
+```
+
+The functional test beats the agreement test. Inferred labels that disagree with
+recorded runs but recover the same `dup_sep` have done their job; labels that
+agree beautifully and produce a cluster with 40% duplication prevalence have not.
+
+Defaults for `auto_min_n` and `auto_k_max` depend on your design — the number of
+samples per run and the number of runs — and are worth setting deliberately
+rather than accepting. A floor too high caps the number of clusters far below
+the number of real batches, leaving batch effectively uncorrected.
+
+## 5. Never pool probes without looking
+
+Per-probe dispersion spans a wide range on every panel tested. Averaging an
+outlier probe into a locus score does not dilute it, it dominates it — a single
+probe at 13x the panel dispersion made a pooled score worse than useless, while
+the same locus called from its best probe alone worked well.
+
+```{r, eval = FALSE}
+plot_probe_power(cnv$profile_probes("my_gene"))
+```
+
+`call()` warns when a probe at the locus exceeds `max_dispersion_ratio` times the
+panel median. Prefer one good probe to five mixed ones.
+
+## 6. Prefer two loci to one tuned threshold
+
+If your panel covers a second locus in the segment, use it. This is worth more
+than any threshold tuning, and it lets each locus sit near its most sensitive
+setting because specificity comes from agreement instead.
+
+```{r, eval = FALSE}
+cnv$call_segment(c("my_gene", "neighbour"))
+```
+
+If it does not, be honest about what a single coverage call is worth, and look
+for orthogonal evidence: heterozygosity enriched at one gene in an otherwise
+clonal sample, or an independent assay.
+
+## 7. Report the denominator
+
+Prevalence is over samples the assay could actually have called:
+
+```{r, eval = FALSE}
+prevalence(calls, by = "site")
+```
+
+Samples that are `not_callable` belong in neither the numerator nor the
+denominator. Dropping them from the numerator but keeping them in the denominator
+biases prevalence down; forcing them to a call biases it in whichever direction
+the threshold happens to lean.
+
+## A short list of things that went wrong first time
+
+* Probes inside the duplication left in the normalisation set — normalised the
+  signal away.
+* A threshold formula copied to a call site — survived a change to the rule and
+  reintroduced the old behaviour at one locus. Call `z_for_locus()`.
+* A probe-coverage floor of `max(3, ...)` — unreachable for single-probe loci,
+  which silently made every one of them uncallable.
+* Overlapping decision regions resolved by `case_when()` ordering — every
+  ambiguous sample silently called positive.
+* An early `break` in the cluster-size scan — capped inferred batches at two.
+* A minimum cluster size that demanded *every* cluster clear the floor — k-means
+  always throws off a few tiny groups, so this capped k far below the useful
+  range.
+
+Each was found by checking a number against something independent. None would
+have been found by reading the code again.

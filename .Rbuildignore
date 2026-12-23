@@ -12,6 +12,9 @@
 ^data-raw$
 ^Rplots\.pdf$
 ^bench$
+# Built tarballs. R CMD build only skips those named after the current package,
+# so one built under an earlier name would otherwise ship inside the new one.
+^[^/]*\.tar\.gz$
 # Working / reference material carrying unpublished project results. Kept
 # locally; must not be published, in git or in a built tarball. Mirrors
 # .gitignore -- a file added to one belongs in both.

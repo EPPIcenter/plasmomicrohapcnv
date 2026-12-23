@@ -12,7 +12,7 @@ knitr::opts_chunk$set(collapse = TRUE, comment = "#>")
 ```
 
 ```{r setup}
-library(MicrohaplotypeCNV)
+library(plasmomicrohapcnv)
 ```
 
 A checklist for pointing this at something new, in the order that saves the most

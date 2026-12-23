@@ -1,4 +1,4 @@
 library(testthat)
-library(MicrohaplotypeCNV)
+library(plasmomicrohapcnv)
 
-test_check("MicrohaplotypeCNV")
+test_check("plasmomicrohapcnv")

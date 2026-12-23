@@ -1,4 +1,4 @@
-url: https://eppicenter.github.io/MicrohaplotypeCNV
+url: https://eppicenter.github.io/plasmomicrohapcnv
 
 template:
   bootstrap: 5
@@ -15,7 +15,7 @@ articles:
 reference:
 - title: Package overview
   contents:
-  - MicrohaplotypeCNV-package
+  - plasmomicrohapcnv-package
 
 - title: Core class
   desc: >

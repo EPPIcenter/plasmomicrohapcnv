@@ -1,4 +1,4 @@
-Package: MicrohaplotypeCNV
+Package: plasmomicrohapcnv
 Title: Copy Number Variation from Microhaplotype Panel Coverage
 Version: 0.1.0
 Authors@R:
@@ -48,7 +48,7 @@ Suggests:
     pkgdown
 Config/testthat/edition: 3
 Config/Needs/website: pkgdown
-URL: https://github.com/EPPIcenter/MicrohaplotypeCNV,
-    https://eppicenter.github.io/MicrohaplotypeCNV/
-BugReports: https://github.com/EPPIcenter/MicrohaplotypeCNV/issues
+URL: https://github.com/EPPIcenter/plasmomicrohapcnv,
+    https://eppicenter.github.io/plasmomicrohapcnv/
+BugReports: https://github.com/EPPIcenter/plasmomicrohapcnv/issues
 Config/roxygen2/version: 8.0.0

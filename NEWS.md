@@ -1,4 +1,4 @@
-# MicrohaplotypeCNV 0.1.0
+# plasmomicrohapcnv 0.1.0
 
 First release, experimental. Coverage-based copy-number calling for
 microhaplotype panels, developed and validated across several panels of differing

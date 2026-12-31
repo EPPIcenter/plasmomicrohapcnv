@@ -59,17 +59,16 @@ structure are preserved because the method depends on them; provenance is
 not.
 }
 
-Because the panel is small, the default per-sample QC thresholds are too
-strict for it -- pass \code{min_targets_per_sample = 40} and
-\code{min_counts_per_sample = 500}, and a smaller \code{n_svd}.
+The panel is small, so the defaults that scale with panel size
+(\code{min_targets_per_sample} and \code{n_svd}) take lower values here than on a panel
+of several hundred targets; see \code{\link[=default_cnv_params]{default_cnv_params()}}.
 }
 
 \examples{
 cnv <- microhap_cnv(
   cnv_example$counts, cnv_example$panel,
   counts_col = "reads", sample_col = "specimen_name", target_col = "target_name",
-  batch = cnv_example$batch, exclude_loci = c("geneA", "geneB"),
-  min_targets_per_sample = 40, min_counts_per_sample = 500, n_svd = 4)
+  batch = cnv_example$batch, exclude_loci = c("geneA", "geneB"))
 cnv$profile_probes("geneB")
 }
 \keyword{datasets}

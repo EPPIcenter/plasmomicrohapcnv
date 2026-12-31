@@ -13,6 +13,42 @@ A named list.
 The values every workflow starts from. Any of them can be overridden by name
 in \code{\link[=microhap_cnv]{microhap_cnv()}}.
 }
+\section{Sample and target QC}{
+
+Applied when the object is created. Samples go first, and targets are then
+judged on the samples that remain. What fails is absent from
+\verb{$get_coverage()}, and from the calls; the data passed in are not modified.
+\verb{$get_qc()} returns the measurements, and \verb{$set_qc()} changes the thresholds.
+
+\describe{
+\item{\code{min_counts_per_target}}{Counts a sample needs at a target for that
+target to be covered. \code{1}. It decides what QC counts as covered and
+nothing else: a passing sample keeps its counts below this, and calling
+still treats any count above zero as present. Setting low counts to zero
+would make them look like deletions.}
+\item{\code{min_targets_per_sample}}{Covered targets a sample needs.
+\code{NA} scales it to the panel: 60\% of the targets available, and never more
+than 100. Available means in the panel, not a hard-QC failure, and
+covered in at least one sample.}
+\item{\code{min_counts_per_sample}}{Total counts a sample needs. \code{2000}.}
+\item{\code{min_sample_frac_per_target}}{Fraction of samples that must
+cover a target. \code{0.85}.}
+\item{\code{goi_min_sample_frac}}{The same for targets in \code{exclude_loci}, which
+may be missing for a biological reason. \code{0.40}.}
+}
+}
+
+\section{Latent factors}{
+
+\code{n_svd} is the number of sample-level factors removed. \code{NA} scales it to a
+tenth of the normalisation targets, and never more than 10. Too many factors
+for a small panel describe individual samples rather than shared structure,
+which shifts scores by enough to create and to hide duplications.
+
+Setting either scaled parameter to a number uses that number unchanged. The
+values in use are in the object's \code{params}.
+}
+
 \section{Calling parameters}{
 
 All thresholds are in null standard deviations unless stated.

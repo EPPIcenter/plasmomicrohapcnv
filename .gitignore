@@ -50,6 +50,7 @@ rsconnect/
 
 # Working / reference material carrying unpublished project results.
 # Kept locally for the port; not package content and must not be published.
+data-raw/
 HANDOFF.md
 cnv_functions.R
 CNV_applying_to_new_targets.md

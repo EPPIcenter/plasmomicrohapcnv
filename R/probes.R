@@ -59,7 +59,7 @@ depth_null <- function(score, depth, ref_samples, n_bin = 15, min_bin = 20) {
 
 #' Per-probe power and threshold summary
 #'
-#' **Run this first on any new panel or locus.** `dup_sep` — the number of null
+#' **Run this before calling a locus.** `dup_sep` — the number of null
 #' standard deviations between one and two copies — decides both whether a locus
 #' is callable at all and which threshold is coherent for it.
 #'

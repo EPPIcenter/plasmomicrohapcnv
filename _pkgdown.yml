@@ -8,8 +8,8 @@ articles:
   navbar: ~
   contents:
   - matches("getting-started")
+  - matches("basic-approach")
   - matches("method")
-  - matches("new-panel")
   - matches("deletions")
 
 reference:

@@ -9,10 +9,14 @@
 #' removal, negative-binomial weights), then score and call a locus against a
 #' depth-stratified null.
 #'
-#' Methods that transform state (`build_coverage()`, `normalize()`) mutate the
-#' object and return it invisibly, so they can be chained; `get_*()` and `call()`
-#' return data. Each stage runs the one before it if needed, so `$call()` on a
-#' fresh object does the whole pipeline.
+#' Creating the object builds the coverage matrix and applies sample and target
+#' QC, so printing it, or `$get_qc()`, shows what QC did before anything is
+#' normalised; `$set_qc()` changes the thresholds. Later stages run when needed,
+#' so `$call()` on a fresh object does the rest of the pipeline.
+#'
+#' Methods that transform state (`set_qc()`, `normalize()`) mutate the object and
+#' return it invisibly, so they can be chained; `get_*()` and `call()` return
+#' data.
 #'
 #' Three things about this method are easy to get wrong and are worth stating
 #' plainly:
@@ -63,6 +67,38 @@
 #'     prevalence to within 0.01 from 5% to 80%.}
 #' }
 #'
+#' @section Borrowing a larger cohort:
+#' The null width, the dispersion model and the latent factors are estimated
+#' from the cohort, so a small run may be too small to call on its own. Give
+#' `reference` a larger set of samples run on the same panel, with the same kind
+#' of counts, and the two are fitted together on the targets they share. Each
+#' set is centred on itself, because probes amplify differently between
+#' laboratories, and everything else is estimated from both.
+#'
+#' Results cover your samples only; `include_reference = TRUE` on `$call()`,
+#' `$call_segment()` and the `get_*()` methods adds the rest. Points to know:
+#'
+#' \itemize{
+#'   \item A target must pass QC in **each** set. Judged on both together, a
+#'     large reference would hide a target that failed in yours.
+#'   \item Your samples are one batch unless you give `batch`, which must then
+#'     label all of them. Yours are never inferred.
+#'   \item A reference given as a table or matrix is one batch, unless `batch`
+#'     labels its samples too. Given as a `MicrohapCNV`, it brings its samples
+#'     that passed QC and the batches it uses, recorded or inferred. Nothing
+#'     else is taken from it: `exclude_loci`, `ref_neg` and the tuning
+#'     parameters are the ones given here.
+#'   \item A batch below `batch_min_n` samples cannot be centred on itself and
+#'     takes the centre of all samples, which is mostly the reference's.
+#'     Construction warns when this affects your samples.
+#'   \item The null is shared, so it is right for your samples only if they are
+#'     about as noisy as the reference. Compare the spread of `z` between the
+#'     two with `$call(locus, include_reference = TRUE)`.
+#'   \item `$call_deletion()` and `$deletion_calibration()` use your samples
+#'     alone. A zero is judged against what a probe usually yields, and the
+#'     yield in another laboratory does not say what yours could have shown.
+#' }
+#'
 #' Column defaults follow the [Portable Microhaplotype Object
 #' (PMO)](https://plasmogenepi.github.io/PMO_Docs/) convention.
 #'
@@ -83,7 +119,9 @@ MicrohapCNV <- R6::R6Class(
   "MicrohapCNV",
   public = list(
 
-    #' @field params Named list of tuning parameters; see [microhap_cnv()].
+    #' @field params Named list of tuning parameters; see
+    #'   [default_cnv_params()]. Those left to scale with the panel are `NA`
+    #'   until the stage that uses them has run, and then hold the value used.
     params = NULL,
 
     #' @description Create a new MicrohapCNV.
@@ -107,6 +145,11 @@ MicrohapCNV <- R6::R6Class(
     #'   that define one copy. `NULL` (the default) uses every QC-passing
     #'   sample, which is right at low prevalence and wrong once a sizeable
     #'   fraction of the cohort carries the event. See the *Prevalence* section.
+    #' @param reference Optional larger set of samples on the same panel, to
+    #'   estimate the null from when yours are too few: an allele table with the
+    #'   same column names as `data`, a count matrix, or a `MicrohapCNV` already
+    #'   made from them, whose sample QC and batches are then used. Sample names
+    #'   must not repeat between the two. See *Borrowing a larger cohort*.
     #' @param ... Tuning parameters overriding the defaults.
     initialize = function(data, panel,
                           counts_col = "reads",
@@ -115,6 +158,7 @@ MicrohapCNV <- R6::R6Class(
                           batch = NULL,
                           exclude_loci = character(),
                           ref_neg = NULL,
+                          reference = NULL,
                           ...) {
       private$panel <- if (inherits(panel, "cnv_panel")) panel else cnv_panel(panel)
       private$cols       <- list(sample = sample_col, target = target_col,
@@ -123,45 +167,109 @@ MicrohapCNV <- R6::R6Class(
       private$exclude    <- exclude_loci
       private$ref_neg_in <- ref_neg
       self$params <- utils::modifyList(default_cnv_params(), list(...))
-      if (is.matrix(data)) private$cov <- data else private$raw <- data
+      private$counts <- private$count_matrix(data)
+      if (inherits(reference, "MicrohapCNV")) {
+        ## Its samples that passed its own QC, with the batches it uses. Counts
+        ## come from before its target QC, which depends on its exclude_loci.
+        ids <- rownames(reference$get_coverage())
+        ## a recorded `batch` also labels the samples QC dropped
+        b   <- reference$get_batches()$batch[ids]
+        private$add_reference(
+          reference$.__enclos_env__$private$counts[ids, , drop = FALSE],
+          stats::setNames(paste0("reference:", b), ids))
+      } else if (!is.null(reference)) {
+        private$add_reference(private$count_matrix(reference))
+      }
+      ## A target with coverage but no panel row has no coordinates and no gene:
+      ## nothing says it is not inside a copy-number-variable region, so it is
+      ## kept out of normalisation (norm_targets) and left callable by name.
+      unk <- setdiff(colnames(private$counts), private$panel$target_name)
+      if (length(unk))
+        warning(length(unk), " coverage target(s) are not in the panel: ",
+                paste(utils::head(unk, 5), collapse = ", "),
+                if (length(unk) > 5) ", ...", ". They are kept out of ",
+                "normalisation; add them to the panel to use them.", call. = FALSE)
+      private$qc()
+      private$warn_after_qc()
       invisible(self)
     },
 
-    #' @description Build the sample x target coverage matrix.
+    #' @description Bring the coverage matrix up to date with the QC thresholds.
+    #'
+    #'   Construction already does this. It is only needed after editing
+    #'   `$params` by hand, and every later stage runs it anyway. Fails if no
+    #'   sample passes QC.
     #' @return The object, invisibly.
     build_coverage = function() {
-      if (private$built) return(invisible(self))
-      if (!is.null(private$cov)) {          # a matrix was supplied directly
-        private$built <- TRUE; private$qc(); return(invisible(self))
-      }
-      d <- private$raw; cl <- private$cols
-      key <- paste(d[[cl$sample]], d[[cl$target]], sep = "\r")
-      # counts are per sample x target; de-duplicate rather than sum when the
-      # column is already a per-target total, otherwise sum over haplotypes
-      agg <- stats::aggregate(list(n = d[[cl$counts]]),
-                              by = list(s = d[[cl$sample]], t = d[[cl$target]]),
-                              FUN = if (isTRUE(self$params$counts_are_totals))
-                                function(x) x[1] else sum)
-      m <- tapply(agg$n, list(agg$s, agg$t), identity)
-      m[is.na(m)] <- 0                      # absent means dropout, not missing
-      private$cov <- m
-      private$built <- TRUE
-      ## Sample and target QC is part of building the analysis matrix, not part
-      ## of normalising it. Doing it here keeps get_coverage() the same matrix
-      ## whether or not normalize() has run.
-      private$qc()
+      if (!identical(private$qc_params(), private$qc_used)) private$qc()
+      if (private$none_pass()) stop(private$no_samples(), call. = FALSE)
       invisible(self)
+    },
+
+    #' @description Change QC thresholds and apply them again.
+    #'
+    #'   Starts from the full count matrix, so samples and targets dropped
+    #'   before can come back. Any normalisation already done is discarded and
+    #'   redone when next needed.
+    #' @param ... Any of `min_counts_per_target`, `min_targets_per_sample`,
+    #'   `min_counts_per_sample`, `min_sample_frac_per_target` and
+    #'   `goi_min_sample_frac`, by name; see [default_cnv_params()].
+    #' @return The object, invisibly.
+    set_qc = function(...) {
+      new <- list(...)
+      bad <- if (length(new) && is.null(names(new))) "(unnamed)"
+             else setdiff(names(new), qc_param_names)
+      if (length(bad))
+        stop("Not a QC threshold: ", paste(bad, collapse = ", "),
+             ". Use ", paste(qc_param_names, collapse = ", "), ".", call. = FALSE)
+      old <- self$params
+      self$params[names(new)] <- new
+      ## a rejected value must not leave the object holding it
+      tryCatch(private$qc(), error = function(e) {
+        self$params <- old
+        stop(conditionMessage(e), call. = FALSE)
+      })
+      private$warn_after_qc()
+      invisible(self)
+    },
+
+    #' @description What sample and target QC measured and decided.
+    #' @return A list of two tibbles. `samples` has one row per input sample:
+    #'   `specimen_name`, `n_targets` (targets covered), `total_counts`,
+    #'   `pass_targets`, `pass_counts` and `pass`. `targets` has one row per
+    #'   input target: `target_name`, `in_panel`, `qc_hard`, `excluded` (in
+    #'   `exclude_loci`), `frac_samples` (share of passing samples covering it),
+    #'   `min_frac` (the threshold it was held to) and `pass`. The last three
+    #'   are measured on passing samples, so `frac_samples` and `pass` are `NA`
+    #'   when there are none. With a `reference`, `frac_samples` is over your
+    #'   samples, `frac_reference` is the same for the reference, and `pass`
+    #'   needs both.
+    #' @param include_reference Add the reference samples to `samples`, with a
+    #'   `set` column telling the two apart.
+    get_qc = function(include_reference = FALSE) {
+      if (!identical(private$qc_params(), private$qc_used)) private$qc()
+      q <- private$qc_tables
+      own <- private$is_own(q$samples$specimen_name)
+      if (include_reference) q$samples$set <- ifelse(own, "samples", "reference")
+      else q$samples <- q$samples[own, ]
+      q
     },
 
     #' @description Normalise coverage and fit the dispersion model.
     #' @return The object, invisibly.
     normalize = function() {
+      self$build_coverage()             # drops the fit if QC has changed
       if (!is.null(private$fit)) return(invisible(self))
-      self$build_coverage()             # includes QC
       p <- self$params
       m   <- private$cov
       nt  <- private$norm_targets()
       ref <- private$ref_samples
+      if (is_auto(p$n_svd)) {
+        self$params$n_svd <- private$auto_used$n_svd <- auto_n_svd(length(nt))
+        if (self$params$n_svd < auto_n_svd(Inf))
+          message("n_svd set to ", self$params$n_svd, " for ", length(nt),
+                  " normalisation targets.")
+      }
       ## Size factors and the SVD basis are fitted on normalisation targets,
       ## which exclude the locus under test, so they are unaffected by how
       ## prevalent the event is and are best estimated on every sample. Only
@@ -200,7 +308,7 @@ MicrohapCNV <- R6::R6Class(
       dl <- if (is.null(dup_l2r)) p$dup_l2r else dup_l2r
       nm <- private$null_mode(null_mode)
       nl <- private$locus_null(private$probes(locus), nm, dl)
-      out <- probe_summary(nl$fit$R, nl$pr, nl$rn, private$cov,
+      out <- probe_summary(nl$fit$R, nl$pr, nl$rn, private$own(private$cov),
                            nl$fit$norm_targets, dl, p$z_call, p$min_sep,
                            p$min_headroom, p$threshold_rule)
       attr(out, "null_mode") <- nm
@@ -243,10 +351,13 @@ MicrohapCNV <- R6::R6Class(
     #'   `"cohort"` uses the whole reference set, `"negatives"` the `ref_neg`
     #'   given to the constructor, `"mixture"` splits the locus score and
     #'   re-anchors on the lower component. Defaults to the parameter set.
+    #' @param include_reference Also return the reference samples, with a `set`
+    #'   column telling the two apart.
     #' @return A tibble, one row per sample, carrying a `"mixture"` attribute
     #'   with the prevalence estimate and a `"null_mode"` attribute recording
     #'   which null was used.
-    call = function(locus, dup_l2r = NULL, null_mode = NULL) {
+    call = function(locus, dup_l2r = NULL, null_mode = NULL,
+                    include_reference = FALSE) {
       self$normalize()
       p  <- self$params
       dl <- if (is.null(dup_l2r)) p$dup_l2r else dup_l2r
@@ -307,6 +418,9 @@ MicrohapCNV <- R6::R6Class(
         is_dup = cc %in% "dup",
         callable = callable & !is.na(cc),
         batch = unname(private$batch[sc$specimen_name]))
+      own <- private$is_own(out$specimen_name)
+      if (include_reference) out$set <- ifelse(own, "samples", "reference")
+      else out <- out[own, ]
       attr(out, "mixture")   <- mx
       attr(out, "null_mode") <- nm
       attr(out, "n_null")    <- length(rn)
@@ -315,19 +429,20 @@ MicrohapCNV <- R6::R6Class(
 
     #' @description Call a segment, requiring agreement across its loci.
     #'
-    #'   The single most effective specificity gain available: on the panels this
-    #'   package was developed against, requiring two loci raised positive
-    #'   predictive value roughly threefold at essentially unchanged
-    #'   sensitivity. Because the conjunction supplies the specificity, each
-    #'   locus may sit near its most sensitive setting.
+    #'   Optional, for panels that cover more than one locus in the segment. It
+    #'   removes false calls that appear at only one locus, so it helps most
+    #'   where a locus gives many false calls alone, and it costs sensitivity
+    #'   when one of the loci is weak. Because agreement supplies the
+    #'   specificity, each locus may sit near its most sensitive setting.
     #' @param loci Two or more loci, as accepted by `call()`: a character
     #'   vector (one locus per element) or a list (each element one locus, in
     #'   any form [resolve_locus()] accepts). Names, where given, label the
     #'   per-locus columns; otherwise each locus's own label is used. Labels
     #'   must be distinct.
     #' @param dup_l2r Optional vector of per-locus duplication levels.
+    #' @param include_reference As in `$call()`.
     #' @return A tibble with one column per locus plus the joint call.
-    call_segment = function(loci, dup_l2r = NULL) {
+    call_segment = function(loci, dup_l2r = NULL, include_reference = FALSE) {
       stopifnot(length(loci) >= 2)
       if (is.data.frame(loci))
         stop("Give call_segment() a list of loci, not a single region table.",
@@ -341,7 +456,8 @@ MicrohapCNV <- R6::R6Class(
              paste(nm, collapse = ", "),
              ". Name them, e.g. list(left = c(...), right = c(...)).", call. = FALSE)
       cs <- lapply(seq_along(loci), function(i)
-        self$call(loci[[i]], if (is.null(dup_l2r)) NULL else dup_l2r[[i]]))
+        self$call(loci[[i]], if (is.null(dup_l2r)) NULL else dup_l2r[[i]],
+                  include_reference = include_reference))
       out <- cs[[1]][, "specimen_name", drop = FALSE]
       for (i in seq_along(cs)) {
         out[[paste0(nm[i], "_l2r")]]   <- cs[[i]]$l2r
@@ -357,6 +473,7 @@ MicrohapCNV <- R6::R6Class(
         ifelse(k == length(cs), "all loci", ifelse(k == 0, "none", "partial"))
       }
       out <- tibble::as_tibble(out)
+      if (include_reference) out$set <- cs[[1]]$set
       attr(out, "geometry") <- tryCatch(locus_span(private$panel, loci),
                                         error = function(e) NULL)
       out
@@ -411,13 +528,13 @@ MicrohapCNV <- R6::R6Class(
       ## Cached: the calibration depends on the panel and samples, not on the
       ## locus, so a screen over many loci pays for it once.
       if (is.null(private$del_cal))
-        private$del_cal <- deletion_calibration(private$cov,
+        private$del_cal <- deletion_calibration(private$own(private$cov),
                                                 private$norm_targets(),
                                                 private$panel)
       a <- list(...)
       if (is.null(a$rule))          a$rule          <- self$params$deletion_rule
       if (is.null(a$max_joint_fpr)) a$max_joint_fpr <- self$params$max_joint_fpr
-      do.call(call_deletion, c(list(private$cov, pr, private$norm_targets(),
+      do.call(call_deletion, c(list(private$own(private$cov), pr, private$norm_targets(),
                                     private$panel, min_efficiency = min_efficiency,
                                     calibration = private$del_cal), a))
     },
@@ -439,11 +556,16 @@ MicrohapCNV <- R6::R6Class(
     #' @return A tibble, one row per sample; see [reciprocal_signal()].
     reciprocal = function(up_locus, down_locus, expected_up_l2 = 1, ...) {
       self$normalize()
-      reciprocal_signal(private$cov,
+      out <- reciprocal_signal(private$cov,
                         private$probes(up_locus), private$probes(down_locus),
                         private$fit$norm_targets, batch = private$batch,
                         expected_up_l2 = expected_up_l2,
                         ratios = private$fit$R, ...)
+      if (is.null(private$own_ids)) return(out)
+      ## z was scaled on everyone; the counts are of your samples
+      out <- out[private$is_own(out$specimen_name), ]
+      attr(out, "summary") <- reciprocal_summary(out, expected_up_l2)
+      out
     },
 
     #' @description Where a one-sided deletion at this locus would be invisible.
@@ -462,10 +584,10 @@ MicrohapCNV <- R6::R6Class(
     deletion_calibration = function(...) {
       self$build_coverage()
       if (length(list(...))) 
-        return(deletion_calibration(private$cov, private$norm_targets(),
+        return(deletion_calibration(private$own(private$cov), private$norm_targets(),
                                     private$panel, ...))
       if (is.null(private$del_cal))
-        private$del_cal <- deletion_calibration(private$cov,
+        private$del_cal <- deletion_calibration(private$own(private$cov),
                                                 private$norm_targets(),
                                                 private$panel)
       private$del_cal
@@ -512,13 +634,24 @@ MicrohapCNV <- R6::R6Class(
     },
 
     #' @description The coverage matrix.
-    get_coverage = function() { self$build_coverage(); private$cov },
+    #' @param include_reference Include the reference samples.
+    get_coverage = function(include_reference = FALSE) {
+      self$build_coverage()
+      if (include_reference) private$cov else private$own(private$cov)
+    },
     #' @description The normalised log2 ratio matrix.
-    get_ratios = function() { self$normalize(); private$fit$R },
-    #' @description The batch labels in use, and whether they were inferred.
-    get_batches = function() {
+    #' @param include_reference Include the reference samples.
+    get_ratios = function(include_reference = FALSE) {
       self$normalize()
-      list(batch = private$batch, inferred = isTRUE(private$inferred))
+      if (include_reference) private$fit$R else private$own(private$fit$R)
+    },
+    #' @description The batch labels in use, and whether they were inferred.
+    #' @param include_reference Include the reference samples.
+    get_batches = function(include_reference = FALSE) {
+      self$normalize()
+      b <- private$batch
+      if (!include_reference) b <- b[private$is_own(names(b))]
+      list(batch = b, inferred = isTRUE(private$inferred))
     },
     #' @description The targets used for normalisation.
     get_norm_targets = function() { self$normalize(); private$fit$norm_targets },
@@ -527,9 +660,20 @@ MicrohapCNV <- R6::R6Class(
     #' @param ... Ignored.
     print = function(...) {
       cat("<MicrohapCNV>\n")
-      if (!is.null(private$cov))
-        cat("  coverage: ", nrow(private$cov), " samples x ",
-            ncol(private$cov), " targets\n", sep = "")
+      q <- private$qc_tables; u <- private$qc_used
+      sm <- q$samples; own <- private$is_own(sm$specimen_name)
+      cat("  coverage: ", sum(sm$pass & own), " samples x ",
+          ncol(private$cov), " targets\n", sep = "")
+      line <- function(what, d)
+        cat("  ", what, ": ", sum(d$pass), " of ", nrow(d), " pass (",
+            sum(!d$pass_targets), " below ", u$min_targets_per_sample,
+            " targets, ", sum(!d$pass_counts), " below ",
+            u$min_counts_per_sample, " counts)\n", sep = "")
+      line("sample QC", sm[own, ])
+      if (!all(own)) line("reference samples", sm[!own, ])
+      if (!private$none_pass())
+        cat("  target QC: ", sum(q$targets$pass), " of ", nrow(q$targets),
+            " pass\n", sep = "")
       if (!is.null(private$fit))
         cat("  normalised, ", length(private$fit$norm_targets),
             " normalisation targets, ", length(unique(private$batch)),
@@ -540,9 +684,10 @@ MicrohapCNV <- R6::R6Class(
   ),
 
   private = list(
-    raw = NULL, cov = NULL, built = FALSE, panel = NULL, cols = NULL, fit = NULL,
+    counts = NULL, own_ids = NULL, cov = NULL, qc_tables = NULL, qc_used = NULL,
+    auto_used = list(), panel = NULL, cols = NULL, fit = NULL,
     batch = NULL, batch_in = NULL, inferred = FALSE, exclude = NULL, exclude_t = NULL,
-    ref_samples = NULL, keep_targets = NULL, del_cal = NULL,
+    ref_samples = NULL, del_cal = NULL,
     ref_neg_in = NULL, sfn = NULL,
 
     # The parts of normalisation that depend on which samples define one copy.
@@ -669,28 +814,201 @@ MicrohapCNV <- R6::R6Class(
       invisible(NULL)
     },
 
+    # Your samples, as opposed to the reference's. Without a reference that is
+    # everyone, and own() returns its input untouched.
+    is_own = function(ids)
+      if (is.null(private$own_ids)) rep(TRUE, length(ids)) else ids %in% private$own_ids,
+    own = function(m)
+      if (is.null(private$own_ids)) m
+      else m[private$is_own(rownames(m)), , drop = FALSE],
+
+    # Stack the reference under the samples, on the targets both have.
+    add_reference = function(ref, ref_batch = NULL) {
+      m <- private$counts
+      both <- intersect(rownames(m), rownames(ref))
+      if (length(both))
+        stop(length(both), " sample name(s) are in both `data` and `reference`: ",
+             paste(utils::head(both, 5), collapse = ", "),
+             if (length(both) > 5) ", ...", ". Remove them from one.", call. = FALSE)
+      shared <- colnames(m)[colnames(m) %in% colnames(ref)]
+      if (!length(shared))
+        stop("`data` and `reference` have no target in common.", call. = FALSE)
+      ## A target absent from one set is not a zero there, so it cannot be
+      ## stacked. Named, because a locus lost here can no longer be called.
+      lost <- setdiff(colnames(m), shared)
+      if (length(lost))
+        warning(length(lost), " target(s) in your data are not in `reference` ",
+                "and are not used: ", paste(utils::head(lost, 5), collapse = ", "),
+                if (length(lost) > 5) ", ...", ".", call. = FALSE)
+      private$own_ids  <- rownames(m)
+      private$batch_in <- private$joint_batch(private$batch_in, rownames(m),
+                                              rownames(ref), ref_batch)
+      private$counts   <- rbind(m[, shared, drop = FALSE],
+                                ref[, shared, drop = FALSE])
+      invisible(NULL)
+    },
+
+    # Labels for both sets. Yours come from `batch`, or are one batch. The
+    # reference's come from `batch` where it names them, then from the object
+    # given as reference, and are otherwise one batch.
+    joint_batch = function(batch, ids, ref_ids, ref_batch = NULL) {
+      if (is.null(batch))
+        batch <- stats::setNames(rep("samples", length(ids)), ids)
+      b <- stats::setNames(as.character(batch), names(batch))[c(ids, ref_ids)]
+      names(b) <- c(ids, ref_ids)
+      miss <- sum(is.na(b[ids]))
+      if (miss)
+        stop("`batch` has no label for ", miss, " of your ", length(ids),
+             " samples. It must be a vector named by sample.", call. = FALSE)
+      left <- ref_ids[is.na(b[ref_ids])]
+      if (is.null(ref_batch))
+        ref_batch <- stats::setNames(rep("reference", length(left)), left)
+      ## labels of its own, even if one of yours has the same name
+      used <- unique(b[!is.na(b)])
+      new  <- unique(ref_batch[left])
+      b[left] <- utils::tail(make.unique(c(used, new)), length(new))[
+        match(ref_batch[left], new)]
+      b
+    },
+
+    # A batch too small to centre on itself takes the centre of all samples.
+    # With a reference that centre belongs to someone else's laboratory, so it
+    # is worth saying which of your samples it applies to.
+    warn_small_batches = function() {
+      if (is.null(private$own_ids) || private$none_pass()) return(invisible(NULL))
+      b    <- private$batch_in[rownames(private$cov)]
+      mine <- unique(b[private$is_own(names(b))])
+      n    <- table(factor(b[names(b) %in% private$ref_neg()], levels = mine))
+      min_n <- self$params$batch_min_n
+      small <- n[n < min_n]
+      if (!length(small)) return(invisible(NULL))
+      warning("Too few samples to centre on themselves (batch_min_n = ", min_n,
+              "): ", paste0(names(small), " (", small, ")", collapse = ", "),
+              ". They are centred on all samples instead, which is mostly the ",
+              "reference, so differences in how probes amplify between the two ",
+              "stay in the scores and can look like copy number. ",
+              if (length(mine) > 1) "Leave out `batch` to pool your samples, or lower "
+              else "Add samples, or lower ",
+              "batch_min_n and accept a noisier centre.", call. = FALSE)
+      invisible(NULL)
+    },
+
+    # Sample x target counts from an allele table, before any QC. A matrix is
+    # taken as it is.
+    count_matrix = function(d) {
+      if (is.matrix(d)) return(d)
+      cl <- private$cols
+      miss <- setdiff(unlist(cl), names(d))
+      if (length(miss))
+        stop("The allele table has no column ", paste(miss, collapse = ", "),
+             ". Name yours with sample_col, target_col and counts_col.",
+             call. = FALSE)
+      # counts are per sample x target; de-duplicate rather than sum when the
+      # column is already a per-target total, otherwise sum over haplotypes
+      agg <- stats::aggregate(list(n = d[[cl$counts]]),
+                              by = list(s = d[[cl$sample]], t = d[[cl$target]]),
+                              FUN = if (isTRUE(self$params$counts_are_totals))
+                                function(x) x[1] else sum)
+      m <- tapply(agg$n, list(agg$s, agg$t), identity)
+      m[is.na(m)] <- 0                      # absent means dropout, not missing
+      m
+    },
+
+    qc_params = function() self$params[qc_param_names],
+
+    # Sample and target QC, always from the full count matrix. Runs at
+    # construction, and again whenever the thresholds in `params` differ from
+    # the ones last applied. Never fails for want of samples: that has to stay
+    # inspectable with $get_qc().
     qc = function() {
-      p <- self$params; m <- private$cov
-      ok_s <- rowSums(m > 0) >= p$min_targets_per_sample &
-              rowSums(m) >= p$min_counts_per_sample
-      private$cov <- m <- m[ok_s, , drop = FALSE]
-      frac <- colMeans(m > 0)
-      pn   <- private$panel
-      ## A target with coverage but no panel row has no coordinates and no gene:
-      ## nothing says it is not inside a copy-number-variable region, so it is
-      ## kept out of normalisation (norm_targets) and left callable by name.
-      unk <- setdiff(colnames(m), pn$target_name)
-      if (length(unk))
-        warning(length(unk), " coverage target(s) are not in the panel: ",
-                paste(utils::head(unk, 5), collapse = ", "),
-                if (length(unk) > 5) ", ...", ". They are kept out of ",
-                "normalisation; add them to the panel to use them.", call. = FALSE)
-      goi  <- private$excluded()
-      keep <- (frac >= p$min_sample_frac_per_target |
-               (colnames(m) %in% goi & frac >= p$goi_min_sample_frac)) &
-              !(colnames(m) %in% pn$target_name[pn$qc_hard])
-      private$cov <- m[, keep, drop = FALSE]
+      check_qc_params(self$params)      # before anything is discarded
+      m  <- private$counts
+      pn <- private$panel
+      ## everything downstream of the matrix is stale; a scaled value belongs
+      ## to the panel as it was filtered, so it is worked out again
+      private$fit <- private$sfn <- private$del_cal <- private$batch <- NULL
+      private$inferred <- FALSE
+      for (nm in names(private$auto_used))
+        if (identical(self$params[[nm]], private$auto_used[[nm]]))
+          self$params[[nm]] <- NA_real_
+      private$auto_used <- list()
+
+      covered <- m >= self$params$min_counts_per_target
+      n_tg <- rowSums(covered); n_ct <- rowSums(m)
+      ## Targets a sample could have covered: in the panel, not hard-QC
+      ## failures, and seen at least once, so an annotation wider than the assay
+      ## does not raise the bar.
+      n_avail <- sum(colSums(covered) > 0 &
+                     colnames(m) %in% pn$target_name[!pn$qc_hard])
+      if (is_auto(self$params$min_targets_per_sample)) {
+        self$params$min_targets_per_sample <-
+          private$auto_used$min_targets_per_sample <- auto_min_targets(n_avail)
+        if (self$params$min_targets_per_sample < auto_min_targets(Inf))
+          message("min_targets_per_sample set to ",
+                  self$params$min_targets_per_sample, " for a panel of ",
+                  n_avail, " targets.")
+      }
+      p <- self$params
+      ok_t <- n_tg >= p$min_targets_per_sample
+      ok_c <- n_ct >= p$min_counts_per_sample
+      ok_s <- ok_t & ok_c
+
+      goi  <- colnames(m) %in% private$excluded()
+      hard <- colnames(m) %in% pn$target_name[pn$qc_hard]
+      own  <- private$is_own(rownames(m))
+      share <- function(i) if (any(i)) unname(colMeans(covered[i, , drop = FALSE]))
+                           else rep(NA_real_, ncol(m))
+      frac     <- share(ok_s & own)
+      frac_ref <- if (!all(own)) share(ok_s & !own)
+      ## the lower of the two, so a locus named in exclude_loci is never held
+      ## to more than the panel is
+      need <- ifelse(goi, pmin(p$goi_min_sample_frac, p$min_sample_frac_per_target),
+                     p$min_sample_frac_per_target)
+      ## judged in each set: a large reference would hide a target that failed
+      ## in yours
+      keep <- frac >= need & !hard
+      if (!is.null(frac_ref)) keep <- keep & frac_ref >= need
+      if (anyNA(c(frac, frac_ref))) keep[] <- NA
+
+      private$qc_tables <- list(
+        samples = tibble::tibble(
+          specimen_name = rownames(m), n_targets = unname(n_tg),
+          total_counts = unname(n_ct), pass_targets = unname(ok_t),
+          pass_counts = unname(ok_c), pass = unname(ok_s)),
+        targets = tibble::tibble(
+          target_name = colnames(m), in_panel = colnames(m) %in% pn$target_name,
+          qc_hard = hard, excluded = goi, frac_samples = frac,
+          frac_reference = frac_ref, min_frac = need, pass = unname(keep)))
+      private$cov <- m[ok_s, keep %in% TRUE, drop = FALSE]
       private$ref_samples <- rownames(private$cov)
+      private$qc_used <- private$qc_params()
+      invisible(NULL)
+    },
+
+    # Whether a set that has to have samples has none left.
+    none_pass = function() {
+      own <- private$is_own(rownames(private$cov))
+      !any(own) || (!is.null(private$own_ids) && all(own))
+    },
+
+    # Why no sample is left: the error of every stage that needs one, and the
+    # warning given at construction.
+    no_samples = function() {
+      q <- private$qc_tables$samples; u <- private$qc_used
+      own <- private$is_own(q$specimen_name)
+      which <- if (any(q$pass[own])) "reference sample" else "sample"
+      q <- q[if (any(q$pass[own])) !own else own, ]
+      paste0("No ", which, " passes QC. Of ", nrow(q), " ", which, "s, ",
+             sum(q$pass_targets), " have at least min_targets_per_sample = ",
+             u$min_targets_per_sample, " covered targets (best sample: ",
+             max(q$n_targets, 0), ") and ", sum(q$pass_counts),
+             " have at least min_counts_per_sample = ", u$min_counts_per_sample,
+             " counts (best sample: ", max(q$total_counts, 0),
+             "). See $get_qc(), and change thresholds with $set_qc().")
+    },
+    warn_after_qc = function() {
+      if (private$none_pass()) warning(private$no_samples(), call. = FALSE)
+      private$warn_small_batches()
       invisible(NULL)
     },
 
@@ -701,6 +1019,10 @@ MicrohapCNV <- R6::R6Class(
       ex <- private$excluded()
       qc <- pn$target_name[pn$qc_hard | pn$qc_soft]
       nt <- setdiff(intersect(colnames(private$cov), pn$target_name), union(ex, qc))
+      if (!length(nt))
+        stop("No normalisation targets remain: every target through QC is in ",
+             "exclude_loci, fails panel QC, or is not in the panel.",
+             call. = FALSE)
       if (length(nt) < 20)
         warning("Only ", length(nt), " normalisation targets remain. ",
                 "Size factors and the SVD need many probes to be stable.",
@@ -719,7 +1041,8 @@ MicrohapCNV <- R6::R6Class(
                           else colnames(private$cov))
       if (!length(pr))
         stop("No probes for this locus survive QC (it resolves to ",
-             length(all_pr), " target(s), all removed by hard or target QC).",
+             length(all_pr), " target(s), all removed by hard or target QC",
+             if (!is.null(private$own_ids)) " or missing from `reference`", ").",
              call. = FALSE)
       if (use_ratios && any(pr %in% private$fit$norm_targets))
         warning("Probes at this locus are still in the normalisation set: ",
@@ -837,6 +1160,38 @@ MicrohapCNV <- R6::R6Class(
 #' The values every workflow starts from. Any of them can be overridden by name
 #' in [microhap_cnv()].
 #'
+#' @section Sample and target QC:
+#' Applied when the object is created. Samples go first, and targets are then
+#' judged on the samples that remain. What fails is absent from
+#' `$get_coverage()`, and from the calls; the data passed in are not modified.
+#' `$get_qc()` returns the measurements, and `$set_qc()` changes the thresholds.
+#'
+#' \describe{
+#'   \item{`min_counts_per_target`}{Counts a sample needs at a target for that
+#'     target to be covered. `1`. It decides what QC counts as covered and
+#'     nothing else: a passing sample keeps its counts below this, and calling
+#'     still treats any count above zero as present. Setting low counts to zero
+#'     would make them look like deletions.}
+#'   \item{`min_targets_per_sample`}{Covered targets a sample needs.
+#'     `NA` scales it to the panel: 60% of the targets available, and never more
+#'     than 100. Available means in the panel, not a hard-QC failure, and
+#'     covered in at least one sample.}
+#'   \item{`min_counts_per_sample`}{Total counts a sample needs. `2000`.}
+#'   \item{`min_sample_frac_per_target`}{Fraction of samples that must
+#'     cover a target. `0.85`.}
+#'   \item{`goi_min_sample_frac`}{The same for targets in `exclude_loci`, which
+#'     may be missing for a biological reason. `0.40`.}
+#' }
+#'
+#' @section Latent factors:
+#' `n_svd` is the number of sample-level factors removed. `NA` scales it to a
+#' tenth of the normalisation targets, and never more than 10. Too many factors
+#' for a small panel describe individual samples rather than shared structure,
+#' which shifts scores by enough to create and to hide duplications.
+#'
+#' Setting either scaled parameter to a number uses that number unchanged. The
+#' values in use are in the object's `params`.
+#'
 #' @section Calling parameters:
 #' All thresholds are in null standard deviations unless stated.
 #'
@@ -869,12 +1224,13 @@ MicrohapCNV <- R6::R6Class(
 default_cnv_params <- function() {
   list(
     counts_are_totals        = FALSE,
-    min_targets_per_sample   = 100,
+    min_counts_per_target    = 1,
+    min_targets_per_sample   = NA_real_,   # scaled: auto_min_targets()
     min_counts_per_sample    = 2000,
     min_sample_frac_per_target = 0.85,
     goi_min_sample_frac      = 0.40,
     pseudocount              = 0.5,
-    n_svd                    = 10,
+    n_svd                    = NA_real_,   # scaled: auto_n_svd()
     batch_min_n              = 50,
     auto_n_pc                = 20,
     auto_min_n               = 30,
@@ -904,6 +1260,33 @@ default_cnv_params <- function() {
     max_svd_captured         = 0.25,
     deletion_rule            = "joint",
     max_joint_fpr            = 0.005)
+}
+
+## Defaults that depend on panel size. The caps are the values used on panels of
+## several hundred targets; a fixed 100 would reject every sample of a smaller
+## one. `Inf` gives the cap itself.
+auto_min_targets <- function(n_targets) min(100, ceiling(0.6 * n_targets))
+auto_n_svd       <- function(n_norm)    min(10, round(0.1 * n_norm))
+
+## NULL counts as unset too: modifyList() drops a parameter given as NULL.
+is_auto <- function(x) is.null(x) || is.na(x)
+
+## The parameters sample and target QC depends on.
+qc_param_names <- c("min_counts_per_target", "min_targets_per_sample",
+                    "min_counts_per_sample", "min_sample_frac_per_target",
+                    "goi_min_sample_frac")
+
+check_qc_params <- function(p) {
+  for (nm in qc_param_names) {
+    v <- p[[nm]]
+    if (nm == "min_targets_per_sample" && is_auto(v)) next
+    if (!is.numeric(v) || length(v) != 1L || is.na(v))
+      stop(nm, " must be a single number.", call. = FALSE)
+  }
+  ## at 0 a target with no counts at all would be covered
+  if (p$min_counts_per_target < 1)
+    stop("min_counts_per_target must be at least 1.", call. = FALSE)
+  invisible(NULL)
 }
 
 #' Create a MicrohapCNV

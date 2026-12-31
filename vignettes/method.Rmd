@@ -202,10 +202,13 @@ because specificity then comes from agreement rather than from the threshold.
 
 ## 7. Multi-locus conjunction
 
-Requiring two loci in the same segment to agree multiplies their per-locus false
-positive rates while leaving sensitivity nearly intact — the events are real and
-show at both. This was worth roughly a threefold gain in PPV in development, more
-than any tuning of any single threshold.
+If a panel covers two loci in the same segment, requiring both to agree removes
+false calls that appear at only one of them. This is optional, and the gain
+depends on the panel. On one amplicon panel whose main locus gave many false calls
+alone, it raised PPV roughly threefold with little loss of sensitivity. On another,
+a single locus was already precise enough by itself. It helps least when the two
+loci share the same noise, as close neighbours can, and it costs sensitivity when
+one of them is weak.
 
 It also lets each locus sit near its most sensitive setting, which is why
 `call_segment()` uses each locus's `above_threshold` rather than its gated
@@ -238,8 +241,7 @@ being measured against.
 cnv <- microhap_cnv(
   cnv_example$counts, cnv_example$panel,
   counts_col = "reads", sample_col = "specimen_name", target_col = "target_name",
-  batch = cnv_example$batch, exclude_loci = c("geneA", "geneB"),
-  min_targets_per_sample = 40, min_counts_per_sample = 500, n_svd = 4)
+  batch = cnv_example$batch, exclude_loci = c("geneA", "geneB"))
 
 m  <- cnv$get_coverage()
 pr <- intersect(cnv_example$panel$target_name[cnv_example$panel$gene_id == "geneB"],
@@ -247,9 +249,7 @@ pr <- intersect(cnv_example$panel$target_name[cnv_example$panel$gene_id == "gene
 sp <- spike_in(m, pr, rownames(m), cn = 2, n_spike = 60, seed = 3)
 
 cnv2 <- microhap_cnv(sp$cov, cnv_example$panel, batch = cnv_example$batch,
-                     exclude_loci = c("geneA", "geneB"),
-                     min_targets_per_sample = 40, min_counts_per_sample = 500,
-                     n_svd = 4)
+                     exclude_loci = c("geneA", "geneB"))
 out <- suppressWarnings(cnv2$call("geneB"))
 auc(out$l2r[out$specimen_name %in% sp$spiked],
     out$l2r[!out$specimen_name %in% sp$spiked])

@@ -53,11 +53,12 @@ test_that("unannotated targets can be excluded by region and keep the relaxed QC
 })
 
 test_that("exclude_loci warns about entries that match nothing", {
-  x <- microhap_cnv(cnv_example$counts, cnv_example$panel, counts_col = "reads",
-                    sample_col = "specimen_name", target_col = "target_name",
-                    batch = cnv_example$batch, exclude_loci = c("geneA", "geneB", "gene_typo"),
-                    min_targets_per_sample = 40, min_counts_per_sample = 500, n_svd = 4)
-  expect_warning(x$build_coverage(), "gene_typo")
+  expect_warning(
+    microhap_cnv(cnv_example$counts, cnv_example$panel, counts_col = "reads",
+                 sample_col = "specimen_name", target_col = "target_name",
+                 batch = cnv_example$batch, exclude_loci = c("geneA", "geneB", "gene_typo"),
+                 min_targets_per_sample = 40, min_counts_per_sample = 500, n_svd = 4),
+    "gene_typo")
 })
 
 test_that("several gene ids given to call() pool into one locus", {
@@ -197,9 +198,10 @@ test_that("blind_spot only counts probes that produce data", {
 test_that("coverage targets missing from the panel stay out of normalisation", {
   m  <- fixture_matrix()
   pl <- cnv_example$panel[cnv_example$panel$target_name != "t003", ]
-  x <- microhap_cnv(m, pl, batch = cnv_example$batch, exclude_loci = c("geneA", "geneB"),
-                    min_targets_per_sample = 40, min_counts_per_sample = 500, n_svd = 4)
-  expect_warning(x$build_coverage(), "not in the panel: t003")
+  expect_warning(
+    x <- microhap_cnv(m, pl, batch = cnv_example$batch, exclude_loci = c("geneA", "geneB"),
+                      min_targets_per_sample = 40, min_counts_per_sample = 500, n_svd = 4),
+    "not in the panel: t003")
   expect_false("t003" %in% suppressWarnings(x$get_norm_targets()))
   expect_true("t003" %in% colnames(x$get_coverage()))
 })

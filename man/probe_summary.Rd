@@ -45,7 +45,7 @@ the attenuation measured on real data; the theoretical value is 1.}
 A tibble, one row per probe, sorted by \code{dup_sep}.
 }
 \description{
-\strong{Run this first on any new panel or locus.} \code{dup_sep} — the number of null
+\strong{Run this before calling a locus.} \code{dup_sep} — the number of null
 standard deviations between one and two copies — decides both whether a locus
 is callable at all and which threshold is coherent for it.
 }

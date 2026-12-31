@@ -31,6 +31,30 @@ with read counts — spanning roughly 50 to 800 targets.
   remains available for reproducing earlier results. On the development panels
   the new default adds a few percent more two-locus calls.
 * `prevalence()` on a callable denominator.
+* `min_targets_per_sample` and `n_svd` scale with the panel unless set: 60% of
+  the panel's targets, at most 100, and a tenth of the normalisation targets, at
+  most 10. They were fixed at 100 and 10, so a panel of fewer than 100 targets
+  lost every sample and failed with `subscript out of bounds`. Panels with at
+  least 167 targets and 95 normalisation targets keep the previous values. The
+  values used are in `$params`.
+* Sample and target QC runs when the object is created instead of at the first
+  call, so its result can be checked before normalising. `print()` gives the
+  totals, `$get_qc()` returns a table of samples and a table of targets, and
+  `$set_qc()` changes the thresholds and applies them again from the full count
+  matrix. If no sample passes, construction warns and the object can still be
+  inspected; calling is an error that names the thresholds.
+* `min_counts_per_target` sets the counts a sample needs at a target for QC to
+  treat it as covered. The default of 1 is the previous behaviour. It does not
+  change the counts used for normalising or calling.
+* `reference` takes a larger set of samples run on the same panel and fits it
+  together with yours, for runs too small to estimate a null from. It stacks the
+  two on their shared targets, labels them as separate batches, and returns
+  results for your samples only (`include_reference = TRUE` adds the rest).
+  Construction warns when a batch of yours is too small to centre on itself.
+  Deletion calls use your samples alone. `reference` can also be a `MicrohapCNV`,
+  which brings the samples that passed its QC and the batches it uses.
+* A missing sample, target or count column is reported by name, as is having no
+  normalisation target left.
 * `resolve_locus()` defines what a locus is, for every function that takes one:
   any mix of gene ids, target names and regions (`"chrom:start-end"` or a
   `chrom`/`start`/`end` table), unioned. Several gene ids make one pooled locus,
@@ -268,9 +292,9 @@ makes a small control panel usable at all.
 ## Bundled data and plots
 
 * `cnv_example`, a small anonymised amplicon dataset (400 samples, 67 targets,
-  two adjacent loci in one segment) for examples and tests. Built by
-  `data-raw/make_fixture.R`; sample and target names are generated, coordinates
-  sit on a fictional contig, and no metadata beyond batch is carried. Distances,
+  two adjacent loci in one segment) for examples and tests. Sample and target
+  names are generated, coordinates sit on a fictional contig, and no metadata
+  beyond batch is carried. Distances,
   dispersion and depth structure are preserved because the method depends on
   them. Prevalence in it is inflated by construction and power is lower than the
   source data -- it is a fixture, not a study.
@@ -279,7 +303,7 @@ makes a small control panel usable at all.
   their own group rather than dropped.
 * `plot_probe_power()` -- `dup_sep` per probe against the callability bar,
   coloured by dispersion.
-* Vignettes: `getting-started`, `method`, `new-panel`.
+* Vignettes: `getting-started`, `basic-approach`, `method`, `deletions`.
 
 ## Deletions (experimental)
 

@@ -129,11 +129,17 @@ reciprocal_signal <- function(cov, up_probes, down_probes, norm_targets,
     abs(out$l2_up - expected_up_l2) <= 0.5 * expected_up_l2
   out$batch <- unname(batch[out$specimen_name])
 
+  attr(out, "summary") <- reciprocal_summary(out, expected_up_l2)
+  out
+}
+
+## Counts over the rows of a reciprocal_signal() result.
+reciprocal_summary <- function(out, expected_up_l2) {
   ## With no events these are undefined, not zero. Say NA rather than emitting
   ## NaN, so an empty result reads as "nothing found" rather than "found nothing
   ## with a gain of exactly zero".
   none <- sum(out$is_event) == 0L
-  attr(out, "summary") <- tibble::tibble(
+  tibble::tibble(
     n_gain = sum(out$gain), n_loss = sum(out$loss), n_both = sum(out$is_event),
     enrichment = if (!any(out$gain) || !any(out$loss)) NA_real_
                  else mean(out$loss[out$gain]) / mean(out$loss),
@@ -142,7 +148,6 @@ reciprocal_signal <- function(cov, up_probes, down_probes, norm_targets,
     expected_up_l2 = expected_up_l2,
     frac_all_zero_down = if (none) NA_real_
                          else mean(out$all_zero_down[out$is_event]))
-  out
 }
 
 #' Where a one-sided deletion would be invisible

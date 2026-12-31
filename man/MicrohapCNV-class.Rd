@@ -13,10 +13,14 @@ normalise it (size factors, per-target centering within batch, latent-factor
 removal, negative-binomial weights), then score and call a locus against a
 depth-stratified null.
 
-Methods that transform state (\code{build_coverage()}, \code{normalize()}) mutate the
-object and return it invisibly, so they can be chained; \verb{get_*()} and \code{call()}
-return data. Each stage runs the one before it if needed, so \verb{$call()} on a
-fresh object does the whole pipeline.
+Creating the object builds the coverage matrix and applies sample and target
+QC, so printing it, or \verb{$get_qc()}, shows what QC did before anything is
+normalised; \verb{$set_qc()} changes the thresholds. Later stages run when needed,
+so \verb{$call()} on a fresh object does the rest of the pipeline.
+
+Methods that transform state (\code{set_qc()}, \code{normalize()}) mutate the object and
+return it invisibly, so they can be chained; \verb{get_*()} and \code{call()} return
+data.
 
 Three things about this method are easy to get wrong and are worth stating
 plainly:
@@ -67,6 +71,40 @@ size does.}
 on the lower component. On the same simulations this recovered planted
 prevalence to within 0.01 from 5\% to 80\%.}
 }
+}
+
+\section{Borrowing a larger cohort}{
+
+The null width, the dispersion model and the latent factors are estimated
+from the cohort, so a small run may be too small to call on its own. Give
+\code{reference} a larger set of samples run on the same panel, with the same kind
+of counts, and the two are fitted together on the targets they share. Each
+set is centred on itself, because probes amplify differently between
+laboratories, and everything else is estimated from both.
+
+Results cover your samples only; \code{include_reference = TRUE} on \verb{$call()},
+\verb{$call_segment()} and the \verb{get_*()} methods adds the rest. Points to know:
+
+\itemize{
+\item A target must pass QC in \strong{each} set. Judged on both together, a
+large reference would hide a target that failed in yours.
+\item Your samples are one batch unless you give \code{batch}, which must then
+label all of them. Yours are never inferred.
+\item A reference given as a table or matrix is one batch, unless \code{batch}
+labels its samples too. Given as a \code{MicrohapCNV}, it brings its samples
+that passed QC and the batches it uses, recorded or inferred. Nothing
+else is taken from it: \code{exclude_loci}, \code{ref_neg} and the tuning
+parameters are the ones given here.
+\item A batch below \code{batch_min_n} samples cannot be centred on itself and
+takes the centre of all samples, which is mostly the reference's.
+Construction warns when this affects your samples.
+\item The null is shared, so it is right for your samples only if they are
+about as noisy as the reference. Compare the spread of \code{z} between the
+two with \verb{$call(locus, include_reference = TRUE)}.
+\item \verb{$call_deletion()} and \verb{$deletion_calibration()} use your samples
+alone. A zero is judged against what a probe usually yields, and the
+yield in another laboratory does not say what yours could have shown.
+}
 
 Column defaults follow the \href{https://plasmogenepi.github.io/PMO_Docs/}{Portable Microhaplotype Object (PMO)} convention.
 }
@@ -84,7 +122,9 @@ cnv$call_segment(c("my_gene", "neighbouring_gene"))
 \section{Public fields}{
   \if{html}{\out{<div class="r6-fields">}}
   \describe{
-    \item{\code{params}}{Named list of tuning parameters; see \code{\link[=microhap_cnv]{microhap_cnv()}}.}
+    \item{\code{params}}{Named list of tuning parameters; see
+\code{\link[=default_cnv_params]{default_cnv_params()}}. Those left to scale with the panel are \code{NA}
+until the stage that uses them has run, and then hold the value used.}
   }
   \if{html}{\out{</div>}}
 }
@@ -93,6 +133,8 @@ cnv$call_segment(c("my_gene", "neighbouring_gene"))
   \itemize{
     \item \href{#method-MicrohapCNV-initialize}{\code{MicrohapCNV$new()}}
     \item \href{#method-MicrohapCNV-build_coverage}{\code{MicrohapCNV$build_coverage()}}
+    \item \href{#method-MicrohapCNV-set_qc}{\code{MicrohapCNV$set_qc()}}
+    \item \href{#method-MicrohapCNV-get_qc}{\code{MicrohapCNV$get_qc()}}
     \item \href{#method-MicrohapCNV-normalize}{\code{MicrohapCNV$normalize()}}
     \item \href{#method-MicrohapCNV-profile_probes}{\code{MicrohapCNV$profile_probes()}}
     \item \href{#method-MicrohapCNV-call}{\code{MicrohapCNV$call()}}
@@ -127,6 +169,7 @@ cnv$call_segment(c("my_gene", "neighbouring_gene"))
   batch = NULL,
   exclude_loci = character(),
   ref_neg = NULL,
+  reference = NULL,
   ...
 )}
     \if{html}{\out{</div>}}
@@ -154,6 +197,11 @@ about.}
 that define one copy. \code{NULL} (the default) uses every QC-passing
 sample, which is right at low prevalence and wrong once a sizeable
 fraction of the cohort carries the event. See the \emph{Prevalence} section.}
+      \item{\code{reference}}{Optional larger set of samples on the same panel, to
+estimate the null from when yours are too few: an allele table with the
+same column names as \code{data}, a count matrix, or a \code{MicrohapCNV} already
+made from them, whose sample QC and batches are then used. Sample names
+must not repeat between the two. See \emph{Borrowing a larger cohort}.}
       \item{\code{...}}{Tuning parameters overriding the defaults.}
     }
     \if{html}{\out{</div>}}
@@ -164,7 +212,11 @@ fraction of the cohort carries the event. See the \emph{Prevalence} section.}
 \if{html}{\out{<a id="method-MicrohapCNV-build_coverage"></a>}}
 \if{latex}{\out{\hypertarget{method-MicrohapCNV-build_coverage}{}}}
 \subsection{\code{MicrohapCNV$build_coverage()}}{
-  Build the sample x target coverage matrix.
+  Bring the coverage matrix up to date with the QC thresholds.
+
+Construction already does this. It is only needed after editing
+\verb{$params} by hand, and every later stage runs it anyway. Fails if no
+sample passes QC.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{MicrohapCNV$build_coverage()}
@@ -172,6 +224,66 @@ fraction of the cohort carries the event. See the \emph{Prevalence} section.}
   }
   \subsection{Returns}{
     The object, invisibly.
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-MicrohapCNV-set_qc"></a>}}
+\if{latex}{\out{\hypertarget{method-MicrohapCNV-set_qc}{}}}
+\subsection{\code{MicrohapCNV$set_qc()}}{
+  Change QC thresholds and apply them again.
+
+Starts from the full count matrix, so samples and targets dropped
+before can come back. Any normalisation already done is discarded and
+redone when next needed.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{MicrohapCNV$set_qc(...)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{...}}{Any of \code{min_counts_per_target}, \code{min_targets_per_sample},
+\code{min_counts_per_sample}, \code{min_sample_frac_per_target} and
+\code{goi_min_sample_frac}, by name; see \code{\link[=default_cnv_params]{default_cnv_params()}}.}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    The object, invisibly.
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-MicrohapCNV-get_qc"></a>}}
+\if{latex}{\out{\hypertarget{method-MicrohapCNV-get_qc}{}}}
+\subsection{\code{MicrohapCNV$get_qc()}}{
+  What sample and target QC measured and decided.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{MicrohapCNV$get_qc(include_reference = FALSE)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{include_reference}}{Add the reference samples to \code{samples}, with a
+\code{set} column telling the two apart.}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    A list of two tibbles. \code{samples} has one row per input sample:
+\code{specimen_name}, \code{n_targets} (targets covered), \code{total_counts},
+\code{pass_targets}, \code{pass_counts} and \code{pass}. \code{targets} has one row per
+input target: \code{target_name}, \code{in_panel}, \code{qc_hard}, \code{excluded} (in
+\code{exclude_loci}), \code{frac_samples} (share of passing samples covering it),
+\code{min_frac} (the threshold it was held to) and \code{pass}. The last three
+are measured on passing samples, so \code{frac_samples} and \code{pass} are \code{NA}
+when there are none. With a \code{reference}, \code{frac_samples} is over your
+samples, \code{frac_reference} is the same for the reference, and \code{pass}
+needs both.
   }
 }
 
@@ -257,7 +369,12 @@ reported for every sample whether callable or not. It does not enter
 loci. See \emph{Calling parameters} in \code{\link[=default_cnv_params]{default_cnv_params()}}.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
-    \preformatted{MicrohapCNV$call(locus, dup_l2r = NULL, null_mode = NULL)}
+    \preformatted{MicrohapCNV$call(
+  locus,
+  dup_l2r = NULL,
+  null_mode = NULL,
+  include_reference = FALSE
+)}
     \if{html}{\out{</div>}}
   }
   \subsection{Arguments}{
@@ -270,6 +387,8 @@ parameter set.}
 \code{"cohort"} uses the whole reference set, \code{"negatives"} the \code{ref_neg}
 given to the constructor, \code{"mixture"} splits the locus score and
 re-anchors on the lower component. Defaults to the parameter set.}
+      \item{\code{include_reference}}{Also return the reference samples, with a \code{set}
+column telling the two apart.}
     }
     \if{html}{\out{</div>}}
   }
@@ -286,14 +405,14 @@ which null was used.
 \subsection{\code{MicrohapCNV$call_segment()}}{
   Call a segment, requiring agreement across its loci.
 
-The single most effective specificity gain available: on the panels this
-package was developed against, requiring two loci raised positive
-predictive value roughly threefold at essentially unchanged
-sensitivity. Because the conjunction supplies the specificity, each
-locus may sit near its most sensitive setting.
+Optional, for panels that cover more than one locus in the segment. It
+removes false calls that appear at only one locus, so it helps most
+where a locus gives many false calls alone, and it costs sensitivity
+when one of the loci is weak. Because agreement supplies the
+specificity, each locus may sit near its most sensitive setting.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
-    \preformatted{MicrohapCNV$call_segment(loci, dup_l2r = NULL)}
+    \preformatted{MicrohapCNV$call_segment(loci, dup_l2r = NULL, include_reference = FALSE)}
     \if{html}{\out{</div>}}
   }
   \subsection{Arguments}{
@@ -305,6 +424,7 @@ any form \code{\link[=resolve_locus]{resolve_locus()}} accepts). Names, where gi
 per-locus columns; otherwise each locus's own label is used. Labels
 must be distinct.}
       \item{\code{dup_l2r}}{Optional vector of per-locus duplication levels.}
+      \item{\code{include_reference}}{As in \verb{$call()}.}
     }
     \if{html}{\out{</div>}}
   }
@@ -506,7 +626,14 @@ for why an all-carrier batch is not detectable on real panels.
   The coverage matrix.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
-    \preformatted{MicrohapCNV$get_coverage()}
+    \preformatted{MicrohapCNV$get_coverage(include_reference = FALSE)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{include_reference}}{Include the reference samples.}
+    }
     \if{html}{\out{</div>}}
   }
 }
@@ -518,7 +645,14 @@ for why an all-carrier batch is not detectable on real panels.
   The normalised log2 ratio matrix.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
-    \preformatted{MicrohapCNV$get_ratios()}
+    \preformatted{MicrohapCNV$get_ratios(include_reference = FALSE)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{include_reference}}{Include the reference samples.}
+    }
     \if{html}{\out{</div>}}
   }
 }
@@ -530,7 +664,14 @@ for why an all-carrier batch is not detectable on real panels.
   The batch labels in use, and whether they were inferred.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
-    \preformatted{MicrohapCNV$get_batches()}
+    \preformatted{MicrohapCNV$get_batches(include_reference = FALSE)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{include_reference}}{Include the reference samples.}
+    }
     \if{html}{\out{</div>}}
   }
 }

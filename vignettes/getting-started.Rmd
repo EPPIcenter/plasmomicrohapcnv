@@ -1,0 +1,169 @@
+---
+title: "Getting started"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Getting started}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.width = 6,
+                      fig.height = 3.6, dpi = 110)
+```
+
+```{r setup}
+library(plasmomicrohapcnv)
+```
+
+Microhaplotype panels are built to genotype, but their coverage can also be used
+to detect copy number. A duplicated gene can have two, three or more copies, and
+its depth rises with each one. With two copies it is sequenced about twice as
+often as a single-copy gene, so its targets sit at roughly twice the depth they
+would have with one copy, or about one log2 unit higher after normalisation;
+three copies would be about 1.6 units higher.
+
+The difficulty is that coverage varies for many reasons that have nothing to do
+with copy number — DNA template amount, library prep, how well each probe
+amplifies — and all of those can hide the duplication signal. This package aims
+to remove that variation so duplications can be called accurately, and reports a
+sample as not callable when the data cannot support a call.
+
+## The example data
+
+`cnv_example` is a small anonymised amplicon run. Two adjacent loci, `geneA` and
+`geneB`, sit inside the same amplified segment.
+
+```{r}
+str(cnv_example, max.level = 1)
+```
+
+The panel carries coordinates, so the geometry of the loci is a question you can
+just ask:
+
+```{r}
+panel <- cnv_panel(cnv_example$panel)
+locus_span(panel, c("geneA", "geneB"))
+```
+
+`geneA` is tiled with six probes over a couple of kilobases; `geneB` is a single
+probe about 27 kb away. That distance is the reason both are worth calling:
+agreement across a gap that wide is hard to produce by accident.
+
+## One object, one pipeline
+
+```{r}
+cnv <- microhap_cnv(
+  cnv_example$counts, panel,
+  counts_col = "reads", sample_col = "specimen_name", target_col = "target_name",
+  batch        = cnv_example$batch,
+  exclude_loci = c("geneA", "geneB"))
+
+cnv
+```
+
+`exclude_loci` is the argument to get right. Normalisation works by assuming the
+targets it is built from are single-copy; any probe inside the duplication that
+is left in that set helps normalise away the very signal you are measuring. Name
+the locus, its neighbours in the segment, and every other locus known to vary in
+copy number in your population — deletions count too.
+
+## Check what QC dropped
+
+Creating the object applies sample and target QC, before anything is normalised.
+Samples covering too few targets, or with too few counts, are dropped first; then
+targets covered in too few of the remaining samples. Dropped samples get no row
+in the calls. Printing the object gives the totals, and `$get_qc()` gives the
+measurements as two tables, one row per sample and one per target:
+
+```{r}
+qc <- cnv$get_qc()
+qc$samples[!qc$samples$pass, ]
+qc$targets[!qc$targets$pass, ]
+```
+
+If a threshold does not suit the data, change it and look again.
+`$set_qc()` starts from the full matrix each time, so nothing is lost by trying:
+
+```{r}
+cnv$set_qc(min_counts_per_target = 10)   # a target needs 10 reads to be covered
+cnv
+cnv$set_qc(min_counts_per_target = 1)    # back to the default
+```
+
+The target cutoff and the number of latent factors scale with the panel, and a
+message says so when they do. See `?default_cnv_params` for every threshold.
+
+## Look at the probes before pooling
+
+```{r}
+cnv$profile_probes("geneA")
+```
+
+`dup_sep` is the number the whole method turns on: how many null standard
+deviations separate one copy from two, at this probe, in this dataset. It is a
+property of the assay, not of any sample. Below about 4 there is no threshold
+that separates the two states reliably, and the locus is not callable on its own.
+
+Two things stand out here. Probe quality varies a lot — from `dup_sep` 3.7 down
+to 0.6 — and the worst probe has around seven times the panel's typical
+dispersion. Averaging that probe into a pooled score does not dilute it; it
+dominates it.
+
+```{r}
+plot_probe_power(cnv$profile_probes("geneA"))
+```
+
+## Calling
+
+```{r}
+calls <- cnv$call("geneB")
+calls[1:5, c("specimen_name", "l2r", "z", "dup_sep", "cov_call", "callable")]
+```
+
+Every sample gets one of three answers, not two. `dup`, `no_dup`, and
+`not_callable` — the last for samples where the depth simply does not support the
+distinction. Those belong in neither the numerator nor the denominator of a
+prevalence, which is why `prevalence()` insists on the callable denominator:
+
+```{r}
+prevalence(calls)
+```
+
+```{r}
+plot_log2(calls)
+```
+
+The dashed line is where a clean duplication should land; the dotted line is the
+threshold actually used.
+
+## Using a second locus, if available
+
+If the panel covers two loci in the same segment, you can require them to agree.
+This is optional, and how much it helps depends on the panel. Here is what it does
+on the example data:
+
+```{r}
+seg <- suppressWarnings(cnv$call_segment(c("geneA", "geneB")))
+truth <- cnv_example$truth[seg$specimen_name]
+
+ppv <- function(p) c(TP = sum(p & truth), FP = sum(p & !truth),
+                     PPV = round(sum(p & truth) / max(1, sum(p)), 2))
+rbind(geneA = ppv(seg$geneA_above),
+      geneB = ppv(seg$geneB_above),
+      both  = ppv(seg$is_dup))
+```
+
+At these thresholds the loci give 14 and 10 false positives on their own, and
+requiring both cuts that to 3. The cost is sensitivity: `geneB` alone finds 29 of
+the 30 duplications, and both together find 19, because `geneA` is a weak locus
+here. A second locus is most useful when it is about as good as the first and the
+first gives too many false calls alone.
+
+`call_segment()` uses each locus's threshold rather than its standalone call, so
+a locus that cannot be called by itself, like `geneA`, can still contribute.
+
+## Where to go next
+
+* `vignette("basic-approach")` — analysing your own data, step by step.
+* `vignette("method")` — what each stage does and why.

@@ -1,0 +1,120 @@
+url: https://eppicenter.github.io/plasmomicrohapcnv
+
+template:
+  bootstrap: 5
+
+articles:
+- title: Articles
+  navbar: ~
+  contents:
+  - matches("getting-started")
+  - matches("basic-approach")
+  - matches("method")
+  - matches("deletions")
+
+reference:
+- title: Package overview
+  contents:
+  - plasmomicrohapcnv-package
+
+- title: Core class
+  desc: >
+    The MicrohapCNV R6 class carries your column mapping and panel annotation,
+    normalises coverage and calls copy number; microhap_cnv() is a convenience
+    constructor.
+  contents:
+  - MicrohapCNV
+  - microhap_cnv
+
+- title: Normalisation
+  contents:
+  - size_factor_normalize
+  - center_on_reference
+  - center_within_batch
+  - center_targets
+  - svd_denoise
+  - gc_correct
+
+- title: Batch handling
+  contents:
+  - infer_batches
+  - check_inferred_batches
+  - batch_prevalence
+  - batch_centering_status
+  - svd_confounding
+  - batch_enrichment
+  - interaction_size
+  - adj_rand
+
+- title: Dispersion model
+  contents:
+  - fit_nb
+  - nb_ratio
+
+- title: Probe evaluation
+  contents:
+  - probe_summary
+  - flag_unstable_probes
+  - depth_null
+
+- title: Calling
+  contents:
+  - call_threshold
+  - z_for_locus
+  - locus_mixture
+  - score_gene
+  - prevalence
+
+- title: Copy number estimation
+  desc: >
+    Beyond one copy versus more than one. Valid only on a monoclonal cohort,
+    because coverage confounds copy number with the fraction of the infection
+    carrying the extra copies, and capped by how close adjacent copy states sit
+    in log space.
+  contents:
+  - copy_number
+  - cn_resolution
+  - cn_cap
+  - calibrate_cn_slope
+
+- title: Panel annotation
+  desc: >
+    Target annotation with coordinates and two tiers of QC: hard-QC targets are
+    never used, soft-QC targets are excluded from normalisation and batch
+    clustering but remain callable.
+  contents:
+  - cnv_panel
+  - read_panel_bed
+  - locus_span
+  - resolve_locus
+  - set_gene_ids
+
+- title: Plotting
+  contents:
+  - plot_log2
+  - plot_probe_power
+
+- title: Deletions
+  desc: >
+    Deletions are not the mirror image of duplications: the alternative is zero
+    counts, which amplification failure produces just as readily. These ask
+    whether a zero could have meant anything in this sample, and calibrate the
+    answer against loci believed present.
+  contents:
+  - dropout_power
+  - deletion_floor
+  - dropout_sensitivity
+  - call_deletion
+  - deletion_calibration
+  - reciprocal_signal
+  - deletion_blind_spot
+
+- title: Validation
+  contents:
+  - spike_in
+  - auc
+
+- title: Parameters and data
+  contents:
+  - default_cnv_params
+  - cnv_example

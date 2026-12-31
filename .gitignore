@@ -47,3 +47,25 @@ po/*~
 
 # RStudio Connect folder
 rsconnect/
+
+# Working / reference material carrying unpublished project results.
+# Kept locally for the port; not package content and must not be published.
+data-raw/
+HANDOFF.md
+cnv_functions.R
+CNV_applying_to_new_targets.md
+CNV_coverage_methods.md
+HANDOFF_ADDENDUM.md
+method_comparison_mad4hatter.html
+dev_prevalence_sweep.R
+dev_clustered_prevalence.R
+dev_clustered_guard.R
+dev_clustered_mechanism.R
+dev_clustered_verify.R
+dev_real_harness.R
+dev_real_validate.R
+method_description_manuscript.md
+method_description_main_text.txt
+dev_per_batch_nb.R
+dev_per_batch_nb_amplicon.R
+dev_figures/

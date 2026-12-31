@@ -1,0 +1,305 @@
+# plasmomicrohapcnv
+
+Call gene copy number from the read coverage of a targeted
+microhaplotype panel, amplicon or molecular inversion probe.
+
+A gene with two copies is sequenced about twice as often as a
+single-copy one, and more copies raise its coverage further, but
+coverage also varies with DNA input, library prep and how well each
+target amplifies. plasmomicrohapcnv starts from an allele table, removes
+those effects, and compares each sample with others of similar depth.
+Each sample is then called `dup`, `no_dup`, or not callable when the
+data cannot tell the two apart.
+
+It can also look for deletions, and use a larger cohort as a reference
+for a run that is too small to analyse alone.
+
+## Installation
+
+Install from GitHub:
+
+``` r
+
+# install.packages("remotes")
+remotes::install_github("EPPIcenter/plasmomicrohapcnv")
+```
+
+The plotting functions also need ggplot2.
+
+## Example
+
+You need two tables:
+
+- **Counts:** one row per sample, target and allele, with a read or UMI
+  count. Rows for the same sample and target are summed.
+- **Panel:** one row per target. Only `target_name` is required. With
+  `gene_id` you can call a gene by name, and with `chrom`, `start` and
+  `end` a region.
+
+The package includes a small anonymised amplicon run in which some
+samples carry a duplication covering two loci, `geneA` and `geneB`:
+
+``` r
+
+library(plasmomicrohapcnv)
+
+cnv <- microhap_cnv(
+  cnv_example$counts, cnv_example$panel,
+  sample_col   = "specimen_name",
+  target_col   = "target_name",
+  counts_col   = "reads",
+  batch        = cnv_example$batch,
+  exclude_loci = c("geneA", "geneB"))
+#> min_targets_per_sample set to 41 for a panel of 67 targets.
+cnv
+#> <MicrohapCNV>
+#>   coverage: 399 samples x 66 targets
+#>   sample QC: 399 of 400 pass (0 below 41 targets, 1 below 2000 counts)
+#>   target QC: 66 of 67 pass
+```
+
+`exclude_loci` matters most. List the locus you are testing, its
+neighbours, and anything else that varies in copy number in your
+samples, so they are not used for normalisation. If you leave out
+`batch`, batches are inferred from the coverage.
+
+Then call a locus:
+
+``` r
+
+calls <- cnv$call("geneB")
+#> n_svd set to 6 for 60 normalisation targets.
+calls[1:5, c("specimen_name", "l2r", "z", "cov_call", "callable")]
+#> # A tibble: 5 × 5
+#>   specimen_name     l2r       z cov_call callable
+#>   <chr>           <dbl>   <dbl> <chr>    <lgl>   
+#> 1 S0001          0.185   1.55   no_dup   TRUE    
+#> 2 S0002         -0.214  -1.24   no_dup   TRUE    
+#> 3 S0003         -0.0585 -0.207  no_dup   TRUE    
+#> 4 S0004          0.0353  0.0189 <NA>     FALSE   
+#> 5 S0005         -0.376  -1.96   no_dup   TRUE
+
+prevalence(calls)
+#> # A tibble: 1 × 5
+#>   n_callable n_dup   prev     lo    hi
+#>        <int> <int>  <dbl>  <dbl> <dbl>
+#> 1        328    28 0.0854 0.0575 0.121
+```
+
+``` r
+
+plot_log2(calls, title = "geneB")
+```
+
+![Boxplots of the log2 ratio at geneB for samples called no_dup, not
+callable and dup. The dup group sits near the dashed line marking the
+expected ratio for a
+duplication.](reference/figures/README-log2-by-call-1.png)
+
+`l2r` is the log2 ratio to one copy: near 0 for a single copy, close to
+1 for two copies, and higher for more. Samples that are not callable are
+left out of the prevalence.
+
+If your panel covers a second locus in the same duplication, you can
+also require both to agree:
+
+``` r
+
+both <- cnv$call_segment(c("geneA", "geneB"))
+sum(both$is_dup)
+#> [1] 22
+```
+
+The example data records which samples are truly duplicated. `geneB`
+alone gets 23 of its 28 calls right, and requiring both loci gets 19 of
+22: fewer wrong calls, but some real duplications are missed.
+
+## Learn more
+
+- [`vignette("getting-started")`](https://eppicenter.github.io/plasmomicrohapcnv/articles/getting-started.md):
+  the example above in full, with QC and probe checks.
+- [`vignette("basic-approach")`](https://eppicenter.github.io/plasmomicrohapcnv/articles/basic-approach.md):
+  analysing your own data step by step, including runs too small to
+  analyse alone.
+- [`vignette("method")`](https://eppicenter.github.io/plasmomicrohapcnv/articles/method.md):
+  how each step works and why.
+- [`vignette("deletions")`](https://eppicenter.github.io/plasmomicrohapcnv/articles/deletions.md):
+  when a zero count can be called a deletion.
+
+These are articles on the package website, and their sources are in the
+`vignettes` folder. To open them from R, add `dependencies = TRUE` and
+`build_vignettes = TRUE` when you install.
+
+Please report problems on the [issue
+tracker](https://github.com/EPPIcenter/plasmomicrohapcnv/issues).
+
+# Package index
+
+## Package overview
+
+- [`plasmomicrohapcnv`](https://eppicenter.github.io/plasmomicrohapcnv/reference/plasmomicrohapcnv-package.md)
+  [`plasmomicrohapcnv-package`](https://eppicenter.github.io/plasmomicrohapcnv/reference/plasmomicrohapcnv-package.md)
+  : plasmomicrohapcnv: Copy Number Variation from Microhaplotype Panel
+  Coverage
+
+## Core class
+
+The MicrohapCNV R6 class carries your column mapping and panel
+annotation, normalises coverage and calls copy number; microhap_cnv() is
+a convenience constructor.
+
+- [`MicrohapCNV`](https://eppicenter.github.io/plasmomicrohapcnv/reference/MicrohapCNV-class.md)
+  : MicrohapCNV
+- [`microhap_cnv()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/microhap_cnv.md)
+  : Create a MicrohapCNV
+
+## Normalisation
+
+- [`size_factor_normalize()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/size_factor_normalize.md)
+  : Median-of-ratios size factors, in log2 space
+- [`center_on_reference()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/center_on_reference.md)
+  : Centre each target on the reference samples
+- [`center_within_batch()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/center_within_batch.md)
+  : Centre each target within its sequencing batch
+- [`center_targets()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/center_targets.md)
+  : Centre targets, dispatching on the centering mode
+- [`svd_denoise()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/svd_denoise.md)
+  : Remove latent sample factors
+- [`gc_correct()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/gc_correct.md)
+  : Regress out probe GC content and insert length
+
+## Batch handling
+
+- [`infer_batches()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/infer_batches.md)
+  : Infer sequencing batches from coverage profiles
+- [`check_inferred_batches()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/check_inferred_batches.md)
+  : Check inferred batches for contamination by the signal
+- [`batch_prevalence()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/batch_prevalence.md)
+  : Per-batch prevalence at a locus
+- [`batch_centering_status()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/batch_centering_status.md)
+  : Batches that could not be centred on themselves
+- [`svd_confounding()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/svd_confounding.md)
+  : How much of each batch the latent-factor basis spans
+- [`batch_enrichment()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/batch_enrichment.md)
+  : Are a locus's top calls concentrated in one batch?
+- [`interaction_size()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/interaction_size.md)
+  : Size of the target-by-batch interaction
+- [`adj_rand()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/adj_rand.md)
+  : Adjusted Rand index
+
+## Dispersion model
+
+- [`fit_nb()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/fit_nb.md)
+  : Fit an intercept-only negative-binomial GLM per target
+- [`nb_ratio()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/nb_ratio.md)
+  : Log2 ratios and inverse-variance weights from the NB fit
+
+## Probe evaluation
+
+- [`probe_summary()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/probe_summary.md)
+  : Per-probe power and threshold summary
+- [`flag_unstable_probes()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/flag_unstable_probes.md)
+  : Flag probes too dispersed to be trusted
+- [`depth_null()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/depth_null.md)
+  : Depth-stratified null
+
+## Calling
+
+- [`call_threshold()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/call_threshold.md)
+  : Duplication-calling threshold for one score vector
+- [`z_for_locus()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/z_for_locus.md)
+  : Per-locus threshold in null SDs, honouring the coherence constraint
+- [`locus_mixture()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/locus_mixture.md)
+  : Split a locus score into two copy-number components
+- [`score_gene()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/score_gene.md)
+  : Inverse-variance weighted locus score
+- [`prevalence()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/prevalence.md)
+  : Prevalence on a callable denominator
+
+## Copy number estimation
+
+Beyond one copy versus more than one. Valid only on a monoclonal cohort,
+because coverage confounds copy number with the fraction of the
+infection carrying the extra copies, and capped by how close adjacent
+copy states sit in log space.
+
+- [`copy_number()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/copy_number.md)
+  : Estimate copy number, for a monoclonal cohort only
+- [`cn_resolution()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/cn_resolution.md)
+  : Adjacent copy states, and how far apart the assay puts them
+- [`cn_cap()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/cn_cap.md)
+  : Highest copy number the assay can still resolve
+- [`calibrate_cn_slope()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/calibrate_cn_slope.md)
+  : Calibrate the log2-per-copy slope from samples of known copy number
+
+## Panel annotation
+
+Target annotation with coordinates and two tiers of QC: hard-QC targets
+are never used, soft-QC targets are excluded from normalisation and
+batch clustering but remain callable.
+
+- [`cnv_panel()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/cnv_panel.md)
+  : Build a panel annotation
+- [`read_panel_bed()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/read_panel_bed.md)
+  : Read a BED-like panel file
+- [`locus_span()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/locus_span.md)
+  : Genomic geometry of a locus or set of probes
+- [`resolve_locus()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/resolve_locus.md)
+  : Resolve a locus to the targets it covers
+- [`set_gene_ids()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/set_gene_ids.md)
+  : Assign gene ids to a loaded panel from a table
+
+## Plotting
+
+- [`plot_log2()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/plot_log2.md)
+  : Plot log2 ratios by call
+- [`plot_probe_power()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/plot_probe_power.md)
+  : Plot per-probe power at a locus
+
+## Deletions
+
+Deletions are not the mirror image of duplications: the alternative is
+zero counts, which amplification failure produces just as readily. These
+ask whether a zero could have meant anything in this sample, and
+calibrate the answer against loci believed present.
+
+- [`dropout_power()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/dropout_power.md)
+  : Power to detect a deletion
+- [`deletion_floor()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/deletion_floor.md)
+  : Empirical false-positive floor for deletion calls
+- [`dropout_sensitivity()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/dropout_sensitivity.md)
+  : Does a deletion candidate survive tightening the sample gate?
+- [`call_deletion()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/call_deletion.md)
+  : Call a deletion at one locus
+- [`deletion_calibration()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/deletion_calibration.md)
+  : Calibrate deletion calling against loci believed present
+- [`reciprocal_signal()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/reciprocal_signal.md)
+  : Score a reciprocal copy-number event
+- [`deletion_blind_spot()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/deletion_blind_spot.md)
+  : Where a one-sided deletion would be invisible
+
+## Validation
+
+- [`spike_in()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/spike_in.md)
+  : In-silico spike-in
+- [`auc()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/auc.md)
+  : Area under the ROC curve
+
+## Parameters and data
+
+- [`default_cnv_params()`](https://eppicenter.github.io/plasmomicrohapcnv/reference/default_cnv_params.md)
+  : Default tuning parameters
+- [`cnv_example`](https://eppicenter.github.io/plasmomicrohapcnv/reference/cnv_example.md)
+  : Example microhaplotype panel coverage
+
+# Articles
+
+### Articles
+
+- [Getting
+  started](https://eppicenter.github.io/plasmomicrohapcnv/articles/getting-started.md):
+- [Basic
+  approach](https://eppicenter.github.io/plasmomicrohapcnv/articles/basic-approach.md):
+- [The
+  method](https://eppicenter.github.io/plasmomicrohapcnv/articles/method.md):
+- [Deletions](https://eppicenter.github.io/plasmomicrohapcnv/articles/deletions.md):

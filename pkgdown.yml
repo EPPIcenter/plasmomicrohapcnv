@@ -1,0 +1,12 @@
+pandoc: 3.8.3
+pkgdown: 2.2.1
+pkgdown_sha: ~
+articles:
+  basic-approach: basic-approach.html
+  deletions: deletions.html
+  getting-started: getting-started.html
+  method: method.html
+last_built: 2026-12-31T19:14Z
+urls:
+  reference: https://eppicenter.github.io/plasmomicrohapcnv/reference
+  article: https://eppicenter.github.io/plasmomicrohapcnv/articles
